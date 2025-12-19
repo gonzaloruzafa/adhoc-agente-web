@@ -1,0 +1,10 @@
+{
+    "version": 2,
+    "framework": "nextjs",
+    "env": {
+        "OPENAI_API_KEY": "@openai_api_key",
+        "BROWSER_WS_ENDPOINT": "@browser_ws_endpoint"
+    },
+    "buildCommand": "npm run build",
+    "installCommand": "npm install"
+}

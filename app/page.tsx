@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import { 
+import {
   Send, Loader2, Globe, MousePointer2, Monitor,
   Eye, Play, Pause, RotateCcw, ExternalLink,
   CheckCircle2, XCircle, Clock, Sparkles, Copy, Check,
@@ -15,11 +15,12 @@ interface Message {
   content: string
   rawContent?: string
   action?: BrowserAction
+  actions?: BrowserAction[]
   nextStep?: string
 }
 
 interface BrowserAction {
-  type: 'navigate' | 'click' | 'type' | 'screenshot' | 'scroll' | 'wait' | 'extract'
+  type: 'navigate' | 'click' | 'type' | 'screenshot' | 'scroll' | 'wait' | 'extract' | 'key'
   target?: string
   value?: string
   description?: string
@@ -68,12 +69,13 @@ const Footer = () => (
   </footer>
 )
 
-const ActionBadge = ({ action }: { action: BrowserAction }) => {
+const ActionBadge = ({ action, onClickScreenshot }: { action: BrowserAction, onClickScreenshot?: (s: string) => void }) => {
   const getIcon = () => {
     switch (action.type) {
       case 'navigate': return <Globe className="w-3 h-3" />
       case 'click': return <MousePointer2 className="w-3 h-3" />
       case 'type': return <span className="text-xs">⌨️</span>
+      case 'key': return <span className="text-xs">⌨️</span>
       case 'screenshot': return <Eye className="w-3 h-3" />
       case 'scroll': return <span className="text-xs">↕️</span>
       case 'wait': return <Clock className="w-3 h-3" />
@@ -81,7 +83,7 @@ const ActionBadge = ({ action }: { action: BrowserAction }) => {
       default: return null
     }
   }
-  
+
   const statusColors = {
     pending: 'bg-gray-100 text-gray-600',
     running: 'bg-blue-100 text-blue-700',
@@ -90,20 +92,34 @@ const ActionBadge = ({ action }: { action: BrowserAction }) => {
   }
 
   return (
-    <div className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-xs font-medium ${statusColors[action.status]}`}>
-      {getIcon()}
-      <span className="capitalize">{action.type}</span>
-      {action.target && <span className="text-gray-400 ml-1 max-w-[100px] truncate">· {action.target}</span>}
-      {action.status === 'running' && <Loader2 className="w-3 h-3 animate-spin ml-1" />}
-      {action.status === 'success' && <CheckCircle2 className="w-3 h-3 ml-1" />}
-      {action.status === 'error' && <XCircle className="w-3 h-3 ml-1" />}
+    <div className="flex flex-col gap-2">
+      <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold tracking-tight ${statusColors[action.status]}`}>
+        {getIcon()}
+        <span className="capitalize">{action.type}</span>
+        {action.target && <span className="opacity-60 ml-1 max-w-[120px] truncate">· {action.target}</span>}
+        {action.value && action.type !== 'navigate' && <span className="opacity-60 ml-1 max-w-[100px] truncate">({action.value})</span>}
+        {action.status === 'running' && <Loader2 className="w-3 h-3 animate-spin ml-1" />}
+        {action.status === 'success' && <CheckCircle2 className="w-3 h-3 ml-1" />}
+        {action.status === 'error' && <XCircle className="w-3 h-3 ml-1" />}
+      </div>
+      {action.screenshot && action.status === 'success' && (
+        <div
+          className="relative w-32 h-20 rounded-lg overflow-hidden border border-gray-200 shadow-sm cursor-zoom-in group/img"
+          onClick={() => onClickScreenshot?.(action.screenshot!)}
+        >
+          <img src={action.screenshot} className="w-full h-full object-cover grayscale-[0.2] transition-all group-hover/img:grayscale-0 group-hover/img:scale-105" alt="Action result" />
+          <div className="absolute inset-0 bg-black/0 group-hover/img:bg-black/10 flex items-center justify-center transition-colors">
+            <Maximize2 className="w-4 h-4 text-white opacity-0 group-hover/img:opacity-100" />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
-const BrowserPanel = ({ 
-  state, 
-  onRefresh, 
+const BrowserPanel = ({
+  state,
+  onRefresh,
   onScreenshotClick,
   interactiveMode,
   onToggleInteractive,
@@ -111,13 +127,13 @@ const BrowserPanel = ({
   onTypeInBrowser,
   isFullscreen,
   onToggleFullscreen
-}: { 
+}: {
   state: BrowserState
   onRefresh: () => void
   onScreenshotClick: (e: React.MouseEvent<HTMLDivElement>) => void
   interactiveMode: boolean
   onToggleInteractive: () => void
-  clickPosition: {x: number, y: number} | null
+  clickPosition: { x: number, y: number } | null
   onTypeInBrowser: (text: string) => void
   isFullscreen: boolean
   onToggleFullscreen: () => void
@@ -159,11 +175,10 @@ const BrowserPanel = ({
           <div className="flex items-center gap-1 flex-shrink-0">
             <button
               onClick={onToggleInteractive}
-              className={`p-1.5 rounded-lg transition-colors ${
-                interactiveMode 
-                  ? 'bg-adhoc-violet text-white' 
-                  : 'hover:bg-gray-100 text-gray-500'
-              }`}
+              className={`p-1.5 rounded-lg transition-colors ${interactiveMode
+                ? 'bg-adhoc-violet text-white'
+                : 'hover:bg-gray-100 text-gray-500'
+                }`}
               title={interactiveMode ? 'Desactivar modo interactivo' : 'Activar modo interactivo'}
             >
               <MousePointer2 className="w-4 h-4" />
@@ -248,19 +263,18 @@ const BrowserPanel = ({
                 )}
               </>
             )}
-            <div 
-              className={`browser-viewport shadow-lg relative ${
-                interactiveMode ? 'cursor-crosshair' : ''
-              }`}
+            <div
+              className={`browser-viewport shadow-lg relative ${interactiveMode ? 'cursor-crosshair' : ''
+                }`}
               onClick={onScreenshotClick}
             >
-              <img 
-                src={state.screenshot} 
-                alt="Browser screenshot" 
+              <img
+                src={state.screenshot}
+                alt="Browser screenshot"
                 className="w-full h-auto"
               />
               {clickPosition && (
-                <div 
+                <div
                   className="absolute w-4 h-4 bg-red-500 rounded-full border-2 border-white shadow-lg animate-ping"
                   style={{
                     left: `${(clickPosition.x / 1280) * 100}%`,
@@ -302,11 +316,13 @@ export default function HomePage() {
   const [isPaused, setIsPaused] = useState(false)
   const [currentActionIndex, setCurrentActionIndex] = useState(0)
   const [interactiveMode, setInteractiveMode] = useState(false)
-  const [clickPosition, setClickPosition] = useState<{x: number, y: number} | null>(null)
+  const [clickPosition, setClickPosition] = useState<{ x: number, y: number } | null>(null)
   const [browserFullscreen, setBrowserFullscreen] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const executionRef = useRef({ isPaused: false, shouldStop: false })
+
+  const [selectedScreenshot, setSelectedScreenshot] = useState<string | null>(null)
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -334,31 +350,30 @@ export default function HomePage() {
     }
   }
 
-  const executeActionsSequence = async (actions: BrowserAction[]) => {
+  const executeActionsSequence = async (actions: BrowserAction[], messageId: string) => {
     setIsExecuting(true)
     setActionQueue(actions)
     setCurrentActionIndex(0)
     executionRef.current = { isPaused: false, shouldStop: false }
 
-    for (let i = 0; i < actions.length; i++) {
-      // Verificar si debemos parar
-      if (executionRef.current.shouldStop) {
-        console.log('Execution stopped by user')
-        break
-      }
+    const updatedActions = [...actions]
 
-      // Esperar mientras esté pausado
+    for (let i = 0; i < updatedActions.length; i++) {
+      if (executionRef.current.shouldStop) break
       while (executionRef.current.isPaused && !executionRef.current.shouldStop) {
         await new Promise(resolve => setTimeout(resolve, 100))
       }
-
       if (executionRef.current.shouldStop) break
 
       setCurrentActionIndex(i)
-      const action = actions[i]
-      
-      console.log(`Executing action ${i + 1}/${actions.length}:`, action)
-      
+      const action: BrowserAction = { ...updatedActions[i], status: 'running' }
+      updatedActions[i] = action
+
+      // Actualizar mensaje en la historia con el estado 'running'
+      setMessages(prev => prev.map(m =>
+        m.id === messageId ? { ...m, actions: updatedActions } : m
+      ))
+
       try {
         const response = await fetch('/api/agent/execute', {
           method: 'POST',
@@ -369,6 +384,7 @@ export default function HomePage() {
         const result = await response.json()
 
         if (result.screenshot) {
+          action.screenshot = result.screenshot
           setBrowserState(prev => ({
             ...prev,
             screenshot: result.screenshot,
@@ -379,34 +395,40 @@ export default function HomePage() {
           }))
         }
 
+        action.status = (result.success ? 'success' : 'error') as 'success' | 'error'
+        action.error = result.error
+        updatedActions[i] = action
+
+        // Actualizar mensaje en la historia con el resultado
+        setMessages(prev => prev.map(m =>
+          m.id === messageId ? { ...m, actions: updatedActions } : m
+        ))
+
         if (!result.success) {
-          console.error('Action failed:', result.error)
-          
-          // Si es un error crítico (CAPTCHA, bloqueo), detener la ejecución
           const errorLower = (result.error || '').toLowerCase()
-          if (errorLower.includes('captcha') || 
-              errorLower.includes('robot') || 
-              errorLower.includes('verify') ||
-              errorLower.includes('blocked') ||
-              errorLower.includes('not found')) {
-            
-            // Crear mensaje de error del agente
+          if (errorLower.includes('captcha') ||
+            errorLower.includes('robot') ||
+            errorLower.includes('verify') ||
+            errorLower.includes('blocked')) {
+
             const errorMsg: Message = {
               id: Date.now().toString(),
               role: 'assistant',
               content: `⚠️ **Detuve la ejecución**: ${result.error}\n\nNecesito que verifiques la página manualmente o me des nuevas instrucciones.`,
             }
             setMessages(prev => [...prev, errorMsg])
-            
-            // Detener ejecución
             break
           }
         }
 
-        // Pequeña pausa entre acciones
         await new Promise(resolve => setTimeout(resolve, 300))
       } catch (error) {
         console.error('Error executing action:', error)
+        action.status = 'error' as const
+        updatedActions[i] = action
+        setMessages(prev => prev.map(m =>
+          m.id === messageId ? { ...m, actions: updatedActions } : m
+        ))
       }
     }
 
@@ -437,7 +459,7 @@ export default function HomePage() {
 
   const handleScreenshotClick = async (e: React.MouseEvent<HTMLDivElement>) => {
     if (!interactiveMode || !browserState.screenshot) return
-    
+
     // Verificar que el click sea directamente sobre la imagen
     const target = e.target as HTMLElement
     if (target.tagName !== 'IMG') return
@@ -476,7 +498,7 @@ export default function HomePage() {
       const systemMsg: Message = {
         id: Date.now().toString(),
         role: 'assistant',
-        content: result.success 
+        content: result.success
           ? `✅ Click realizado en coordenadas (${x}, ${y})`
           : `⚠️ Error: ${result.error}`,
       }
@@ -578,9 +600,9 @@ export default function HomePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: userMessageContent,
-          history: messages.map(m => ({ 
-            role: m.role, 
-            content: m.rawContent || m.content 
+          history: messages.map(m => ({
+            role: m.role,
+            content: m.rawContent || m.content
           })),
           currentUrl: browserState.url,
         }),
@@ -592,7 +614,7 @@ export default function HomePage() {
       }
 
       const data = await response.json()
-      
+
       // Convertir markdown a HTML
       marked.setOptions({ breaks: true, gfm: true })
       const htmlContent = await marked.parse(data.text || '')
@@ -603,6 +625,7 @@ export default function HomePage() {
         content: htmlContent,
         rawContent: data.text || '',
         action: data.action,
+        actions: data.actions?.map((a: any) => ({ ...a, status: 'pending' })),
         nextStep: data.nextStep,
       }
 
@@ -610,7 +633,7 @@ export default function HomePage() {
 
       // Si hay acciones, ejecutarlas en secuencia
       if (data.actions && data.actions.length > 0) {
-        await executeActionsSequence(data.actions)
+        await executeActionsSequence(botMessage.actions!, botMessage.id)
       }
     } catch (error: any) {
       console.error('Error:', error)
@@ -636,7 +659,7 @@ export default function HomePage() {
 
   const handleRefreshBrowser = async () => {
     if (!browserState.url) return
-    
+
     setBrowserState(prev => ({ ...prev, status: 'running' }))
     try {
       const response = await fetch('/api/agent/screenshot', {
@@ -665,34 +688,47 @@ export default function HomePage() {
   ]
 
   return (
-    <div className="h-screen flex flex-col bg-white overflow-hidden">
+    <div className="h-screen flex flex-col bg-white overflow-hidden font-sans">
       <Header />
-      
+
+      {/* Screenshot Modal */}
+      {selectedScreenshot && (
+        <div
+          className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 cursor-zoom-out"
+          onClick={() => setSelectedScreenshot(null)}
+        >
+          <img src={selectedScreenshot} className="max-w-full max-h-full object-contain shadow-2xl rounded-lg" alt="Full screenshot" />
+          <button className="absolute top-4 right-4 p-2 text-white hover:bg-white/10 rounded-full transition-colors">
+            <XCircle className="w-8 h-8" />
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 flex overflow-hidden">
         {/* Chat Panel */}
-        <div className={`flex flex-col ${showBrowser ? 'w-1/2' : 'w-full'} transition-all duration-300`}>
+        <div className={`flex flex-col ${showBrowser ? 'w-1/2' : 'w-full'} transition-all duration-300 border-r border-gray-100`}>
           {/* Empty State */}
           {messages.length === 0 && (
             <div className="flex-1 flex items-center justify-center px-4">
               <div className="text-center max-w-lg">
-                <div className="w-20 h-20 mx-auto mb-6 rounded-full bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center">
-                  <Sparkles className="w-10 h-10 text-white" />
+                <div className="w-16 h-16 mx-auto mb-6 rounded-2xl bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center shadow-lg transform -rotate-3 hover:rotate-0 transition-transform duration-300">
+                  <Sparkles className="w-8 h-8 text-white" />
                 </div>
-                <h1 className="text-2xl font-semibold text-gray-900 mb-2">
+                <h1 className="text-2xl font-bold text-gray-900 mb-2 tracking-tight">
                   Adhoc Web Agent
                 </h1>
                 <p className="text-gray-500 text-[15px] mb-8 leading-relaxed">
-                  Soy un agente que puede navegar y interactuar con páginas web por vos. 
+                  Soy un agente que puede navegar e interactuar con páginas web por vos.
                   Decime qué querés hacer y lo ejecuto mientras ves todo en tiempo real.
                 </p>
-                <div className="grid grid-cols-1 gap-3 max-w-md mx-auto">
+                <div className="grid grid-cols-1 gap-3 max-w-sm mx-auto">
                   {suggestedPrompts.map((prompt, idx) => (
-                    <button 
+                    <button
                       key={idx}
                       onClick={() => setInput(prompt)}
-                      className="group p-3 bg-white hover:bg-gray-50 border border-gray-200 rounded-xl text-left transition-all shadow-sm"
+                      className="group p-3.5 bg-white hover:bg-gray-50 border border-gray-200 rounded-2xl text-left transition-all shadow-sm hover:shadow-md active:scale-[0.98]"
                     >
-                      <span className="text-[14px] text-gray-600 group-hover:text-gray-900 transition-colors">
+                      <span className="text-[14px] text-gray-600 group-hover:text-gray-900 transition-colors font-medium">
                         {prompt}
                       </span>
                     </button>
@@ -704,41 +740,61 @@ export default function HomePage() {
 
           {/* Messages */}
           {messages.length > 0 && (
-            <div className="flex-1 overflow-y-auto py-6">
-              <div className="max-w-2xl mx-auto px-4 space-y-6">
+            <div className="flex-1 overflow-y-auto py-6 chat-container">
+              <div className="max-w-2xl mx-auto px-4 space-y-8">
                 {messages.map((msg) => (
-                  <div 
-                    key={msg.id} 
+                  <div
+                    key={msg.id}
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     {msg.role === 'assistant' ? (
-                      <div className="flex gap-3 max-w-[90%] group">
-                        <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center">
+                      <div className="flex gap-4 max-w-[95%] group">
+                        <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center shadow-sm">
                           <Globe className="w-4 h-4 text-white" />
                         </div>
                         <div className="flex-1 min-w-0">
-                          {msg.action && (
-                            <div className="mb-2">
-                              <ActionBadge action={msg.action} />
+                          {/* Multiple actions */}
+                          {msg.actions && msg.actions.length > 0 && (
+                            <div className="mb-4 flex flex-col gap-3">
+                              {msg.actions.map((act, i) => (
+                                <ActionBadge
+                                  key={i}
+                                  action={act}
+                                  onClickScreenshot={(s) => setSelectedScreenshot(s)}
+                                />
+                              ))}
                             </div>
                           )}
-                          <div className="text-[15px] leading-7 text-black">
-                            <div 
-                              className="bot-message max-w-none"
-                              dangerouslySetInnerHTML={{ __html: msg.content }} 
+
+                          {/* Legacy single action support */}
+                          {msg.action && !msg.actions && (
+                            <div className="mb-2">
+                              <ActionBadge
+                                action={msg.action}
+                                onClickScreenshot={(s) => setSelectedScreenshot(s)}
+                              />
+                            </div>
+                          )}
+
+                          <div className="text-[15px] leading-relaxed text-gray-800">
+                            <div
+                              className="bot-message max-w-none prose prose-sm prose-adhoc"
+                              dangerouslySetInnerHTML={{ __html: msg.content }}
                             />
                           </div>
+
                           {/* Next step suggestion */}
-                          {msg.nextStep && !isLoading && (
+                          {msg.nextStep && !isLoading && !isExecuting && (
                             <button
                               onClick={() => setInput(msg.nextStep!)}
-                              className="mt-3 flex items-center gap-2 px-3 py-2 bg-adhoc-violet/10 hover:bg-adhoc-violet/20 text-adhoc-violet rounded-lg transition-colors text-sm"
+                              className="mt-4 flex items-center gap-2 px-3.5 py-2 bg-adhoc-lavender text-adhoc-violet font-semibold rounded-xl transition-all hover:bg-adhoc-violet/20 active:scale-95 text-xs shadow-sm"
                             >
-                              <Sparkles className="w-4 h-4" />
+                              <Sparkles className="w-3.5 h-3.5" />
                               <span>{msg.nextStep}</span>
                             </button>
                           )}
-                          <div className="flex items-center gap-1 mt-2 opacity-0 group-hover:opacity-100 transition-opacity">
+
+                          <div className="flex items-center gap-1 mt-3 opacity-0 group-hover:opacity-100 transition-opacity">
                             <button
                               onClick={() => copyToClipboard(msg.rawContent || msg.content.replace(/<[^>]+>/g, ''), msg.id)}
                               className="p-1.5 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
@@ -754,25 +810,29 @@ export default function HomePage() {
                         </div>
                       </div>
                     ) : (
-                      <div className="max-w-[75%]">
-                        <div className="bg-adhoc-lavender text-gray-900 px-4 py-2.5 rounded-3xl rounded-br-lg">
-                          <div className="text-[15px] leading-relaxed whitespace-pre-wrap">{msg.content}</div>
+                      <div className="max-w-[80%]">
+                        <div className="bg-adhoc-lavender/50 text-gray-900 px-5 py-3 rounded-2xl rounded-br-sm border border-adhoc-lavender shadow-sm">
+                          <div className="text-[15px] leading-relaxed whitespace-pre-wrap font-medium">{msg.content}</div>
                         </div>
                       </div>
                     )}
                   </div>
                 ))}
-                
+
                 {isLoading && (
                   <div className="flex justify-start">
-                    <div className="flex gap-3 max-w-[85%]">
-                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center flex-shrink-0">
+                    <div className="flex gap-4 max-w-[85%]">
+                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-adhoc-violet to-purple-600 flex items-center justify-center flex-shrink-0 animate-pulse">
                         <Globe className="w-4 h-4 text-white" />
                       </div>
                       <div className="flex-1">
-                        <div className="flex items-center gap-2 py-3">
-                          <Loader2 className="w-4 h-4 animate-spin text-adhoc-violet" />
-                          <span className="text-sm text-gray-500">Ejecutando acción...</span>
+                        <div className="flex items-center gap-3 py-1">
+                          <div className="flex gap-1">
+                            <span className="w-1.5 h-1.5 bg-adhoc-violet rounded-full animate-bounce [animation-delay:-0.3s]"></span>
+                            <span className="w-1.5 h-1.5 bg-adhoc-violet rounded-full animate-bounce [animation-delay:-0.15s]"></span>
+                            <span className="w-1.5 h-1.5 bg-adhoc-violet rounded-full animate-bounce"></span>
+                          </div>
+                          <span className="text-sm font-medium text-gray-400">Analizando...</span>
                         </div>
                       </div>
                     </div>
@@ -822,7 +882,7 @@ export default function HomePage() {
                   </div>
                 </div>
               )}
-              
+
               <div className="relative bg-white rounded-3xl border border-gray-200 shadow-sm">
                 <textarea
                   ref={textareaRef}
@@ -842,8 +902,8 @@ export default function HomePage() {
                   >
                     <Monitor className="w-4 h-4" />
                   </button>
-                  <button 
-                    onClick={handleSend} 
+                  <button
+                    onClick={handleSend}
                     disabled={isLoading || !input.trim() || isExecuting}
                     className="w-9 h-9 bg-adhoc-violet hover:bg-adhoc-violet/90 text-white rounded-full transition-all disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed flex items-center justify-center"
                   >
@@ -863,8 +923,8 @@ export default function HomePage() {
           <>
             {!browserFullscreen && <div className="w-px bg-gray-200 resize-handle" />}
             <div className={browserFullscreen ? "fixed inset-0 z-50 bg-gray-50" : "w-1/2 flex-shrink-0"}>
-              <BrowserPanel 
-                state={browserState} 
+              <BrowserPanel
+                state={browserState}
                 onRefresh={handleRefreshBrowser}
                 onScreenshotClick={handleScreenshotClick}
                 interactiveMode={interactiveMode}

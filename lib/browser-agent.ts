@@ -1,7 +1,7 @@
 import { chromium, Browser, Page, BrowserContext } from 'playwright'
 
 export interface BrowserAction {
-  type: 'navigate' | 'click' | 'type' | 'screenshot' | 'scroll' | 'wait' | 'extract' | 'hover'
+  type: 'navigate' | 'click' | 'type' | 'screenshot' | 'scroll' | 'wait' | 'extract' | 'hover' | 'key'
   target?: string
   value?: string
   description?: string
@@ -23,38 +23,56 @@ let pageInstance: Page | null = null
 
 async function getBrowser(): Promise<Browser> {
   if (!browserInstance) {
-    browserInstance = await chromium.launch({
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-accelerated-2d-canvas',
-        '--disable-gpu',
-        '--window-size=1280,800',
-      ],
-    })
+    const wsEndpoint = process.env.BROWSER_WS_ENDPOINT
+
+    if (wsEndpoint) {
+      console.log('Connecting to remote browser at:', wsEndpoint)
+      browserInstance = await chromium.connectOverCDP(wsEndpoint)
+    } else {
+      browserInstance = await chromium.launch({
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-accelerated-2d-canvas',
+          '--disable-gpu',
+          '--window-size=1280,800',
+        ],
+      })
+    }
   }
   return browserInstance
 }
 
 async function getPage(): Promise<Page> {
   const browser = await getBrowser()
-  
+
   // Verificar si el contexto existe y está abierto
-  if (!contextInstance || contextInstance.pages().length === 0) {
-    contextInstance = await browser.newContext({
+  try {
+    if (!contextInstance || contextInstance.pages().length === 0) {
+      contextInstance = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      })
+      pageInstance = null // Reset page si creamos nuevo contexto
+    }
+  } catch (error) {
+    // Si el contexto falló (ej. el browser se cerró), reintentar
+    browserInstance = null
+    const newBrowser = await getBrowser()
+    contextInstance = await newBrowser.newContext({
       viewport: { width: 1280, height: 800 },
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     })
-    pageInstance = null // Reset page si creamos nuevo contexto
+    pageInstance = null
   }
-  
+
   // Verificar si la página existe y no está cerrada
   if (!pageInstance || pageInstance.isClosed()) {
-    pageInstance = await contextInstance.newPage()
+    pageInstance = await contextInstance!.newPage()
   }
-  
+
   return pageInstance
 }
 
@@ -63,7 +81,7 @@ async function injectVirtualCursor(page: Page): Promise<void> {
   await page.evaluate(() => {
     // Solo inyectar si no existe ya
     if (document.getElementById('adhoc-cursor')) return
-    
+
     // Crear estilos
     const style = document.createElement('style')
     style.id = 'adhoc-cursor-style'
@@ -112,7 +130,7 @@ async function injectVirtualCursor(page: Page): Promise<void> {
       }
     `
     document.head.appendChild(style)
-    
+
     // Crear cursor (blanco)
     const cursor = document.createElement('div')
     cursor.id = 'adhoc-cursor'
@@ -120,7 +138,7 @@ async function injectVirtualCursor(page: Page): Promise<void> {
     cursor.style.left = '-100px'
     cursor.style.top = '-100px'
     document.body.appendChild(cursor)
-    
+
     // Crear efecto de click
     const clickEffect = document.createElement('div')
     clickEffect.id = 'adhoc-click-effect'
@@ -130,18 +148,18 @@ async function injectVirtualCursor(page: Page): Promise<void> {
 
 // Mover cursor virtual a una posición
 async function moveCursor(page: Page, x: number, y: number): Promise<void> {
-  await page.evaluate(({x, y}) => {
+  await page.evaluate(({ x, y }) => {
     const cursor = document.getElementById('adhoc-cursor')
     if (cursor) {
       cursor.style.left = `${x}px`
       cursor.style.top = `${y}px`
     }
-  }, {x, y})
+  }, { x, y })
 }
 
 // Mostrar efecto de click con sonido
 async function showClickEffect(page: Page, x: number, y: number): Promise<void> {
-  await page.evaluate(({x, y}) => {
+  await page.evaluate(({ x, y }) => {
     const effect = document.getElementById('adhoc-click-effect')
     if (effect) {
       effect.style.left = `${x}px`
@@ -150,29 +168,29 @@ async function showClickEffect(page: Page, x: number, y: number): Promise<void> 
       // Force reflow
       void effect.offsetWidth
       effect.classList.add('animate')
-      
+
       // Sonido de click
       try {
         const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
         const oscillator = audioContext.createOscillator()
         const gainNode = audioContext.createGain()
-        
+
         oscillator.connect(gainNode)
         gainNode.connect(audioContext.destination)
-        
+
         oscillator.frequency.value = 800
         oscillator.type = 'sine'
-        
+
         gainNode.gain.setValueAtTime(0.3, audioContext.currentTime)
         gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1)
-        
+
         oscillator.start(audioContext.currentTime)
         oscillator.stop(audioContext.currentTime + 0.1)
       } catch (e) {
         // Silenciar errores de audio
       }
     }
-  }, {x, y})
+  }, { x, y })
 }
 
 // Obtener estructura simplificada de la página para el AI (interna)
@@ -180,7 +198,7 @@ async function getPageStructureInternal(page: Page): Promise<string> {
   try {
     return await page.evaluate(() => {
       const elements: string[] = []
-      
+
       // Obtener botones
       document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]').forEach((el, i) => {
         if (i < 20) {
@@ -188,7 +206,7 @@ async function getPageStructureInternal(page: Page): Promise<string> {
           if (text) elements.push(`[BOTÓN] "${text}"`)
         }
       })
-      
+
       // Obtener links
       document.querySelectorAll('a[href]').forEach((el, i) => {
         if (i < 20) {
@@ -196,7 +214,7 @@ async function getPageStructureInternal(page: Page): Promise<string> {
           if (text && text.length < 50) elements.push(`[LINK] "${text}"`)
         }
       })
-      
+
       // Obtener inputs
       document.querySelectorAll('input, textarea, select').forEach((el, i) => {
         if (i < 20) {
@@ -206,7 +224,7 @@ async function getPageStructureInternal(page: Page): Promise<string> {
           if (label) elements.push(`[CAMPO ${type.toUpperCase()}] "${label}"`)
         }
       })
-      
+
       // Obtener headings
       document.querySelectorAll('h1, h2, h3').forEach((el, i) => {
         if (i < 10) {
@@ -214,7 +232,7 @@ async function getPageStructureInternal(page: Page): Promise<string> {
           if (text) elements.push(`[TÍTULO] "${text}"`)
         }
       })
-      
+
       return elements.slice(0, 50).join('\n')
     })
   } catch {
@@ -235,29 +253,29 @@ export async function getPageStructure(): Promise<string> {
 async function detectProblems(page: Page): Promise<string | null> {
   try {
     const pageText = await page.evaluate(() => document.body.innerText.toLowerCase())
-    
+
     // Detectar CAPTCHAs
-    if (pageText.includes('captcha') || 
-        pageText.includes('not a robot') ||
-        pageText.includes('verify you are human') ||
-        pageText.includes('unusual traffic')) {
+    if (pageText.includes('captcha') ||
+      pageText.includes('not a robot') ||
+      pageText.includes('verify you are human') ||
+      pageText.includes('unusual traffic')) {
       return 'CAPTCHA o verificación de bot detectada'
     }
-    
+
     // Detectar rate limiting
     if (pageText.includes('too many requests') ||
-        pageText.includes('try again later') ||
-        pageText.includes('rate limit')) {
+      pageText.includes('try again later') ||
+      pageText.includes('rate limit')) {
       return 'Límite de requests alcanzado'
     }
-    
+
     // Detectar errores HTTP
     if (pageText.includes('403 forbidden') ||
-        pageText.includes('access denied') ||
-        pageText.includes('blocked')) {
+      pageText.includes('access denied') ||
+      pageText.includes('blocked')) {
       return 'Acceso bloqueado'
     }
-    
+
     return null
   } catch {
     return null
@@ -267,7 +285,7 @@ async function detectProblems(page: Page): Promise<string | null> {
 export async function executeAction(action: BrowserAction): Promise<ActionResult> {
   try {
     const page = await getPage()
-    
+
     switch (action.type) {
       case 'navigate': {
         if (!action.value) {
@@ -280,10 +298,10 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
         }
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
         await page.waitForTimeout(800)
-        
+
         // Inyectar cursor virtual
         await injectVirtualCursor(page)
-        
+
         // Detectar problemas
         const problem = await detectProblems(page)
         if (problem) {
@@ -296,7 +314,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
             title: await page.title(),
           }
         }
-        
+
         const screenshot = await takeScreenshot(page)
         return {
           success: true,
@@ -305,19 +323,19 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'click': {
         if (!action.target) {
           return { success: false, error: 'Selector no proporcionado' }
         }
-        
+
         // Inyectar cursor virtual
         await injectVirtualCursor(page)
-        
+
         // Intentar diferentes estrategias de selector
         let clicked = false
         let element: any = null
-        
+
         // Lista de selectores a probar
         const selectors = [
           action.target,
@@ -329,7 +347,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           `a:has-text("${action.target}")`,
           `[title*="${action.target}" i]`,
         ]
-        
+
         for (const selector of selectors) {
           try {
             element = page.locator(selector).first()
@@ -340,13 +358,13 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
                 // Mover cursor hacia el elemento con animación
                 const targetX = box.x + box.width / 2
                 const targetY = box.y + box.height / 2
-                
+
                 await moveCursor(page, targetX, targetY)
                 await page.waitForTimeout(150)
-                
+
                 // Mostrar efecto de click
                 await showClickEffect(page, targetX, targetY)
-                
+
                 // Hacer click
                 await element.click({ timeout: 3000 })
                 clicked = true
@@ -357,13 +375,13 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
             continue
           }
         }
-        
+
         if (!clicked) {
           return { success: false, error: `No se encontró el elemento: ${action.target}` }
         }
-        
+
         await page.waitForTimeout(500)
-        
+
         // Verificar problemas después del click
         const problem = await detectProblems(page)
         if (problem) {
@@ -376,7 +394,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
             title: await page.title(),
           }
         }
-        
+
         const screenshot = await takeScreenshot(page)
         return {
           success: true,
@@ -385,15 +403,15 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'type': {
         if (!action.target || action.value === undefined) {
           return { success: false, error: 'Selector o valor no proporcionado' }
         }
-        
+
         // Inyectar cursor virtual
         await injectVirtualCursor(page)
-        
+
         // Intentar diferentes estrategias
         let found = false
         let fieldElement: any = null
@@ -405,7 +423,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           `[aria-label*="${action.target}" i]`,
           `input[id="${action.target}"]`,
         ]
-        
+
         for (const selector of selectors) {
           try {
             fieldElement = page.locator(selector).first()
@@ -418,19 +436,19 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
                 const targetY = box.y + box.height / 2
                 await moveCursor(page, targetX, targetY)
                 await page.waitForTimeout(100)
-                
+
                 // Click en el campo
                 await showClickEffect(page, targetX, targetY)
               }
             }
-            
+
             // Hacer foco en el campo
             await fieldElement.focus()
             await page.waitForTimeout(100)
-            
+
             // Limpiar campo
             await fieldElement.fill('')
-            
+
             // Escribir con simulación de tipeo y sonido
             await page.evaluate((text: string) => {
               const playTypingSound = () => {
@@ -438,45 +456,45 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
                   const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
                   const oscillator = audioContext.createOscillator()
                   const gainNode = audioContext.createGain()
-                  
+
                   oscillator.connect(gainNode)
                   gainNode.connect(audioContext.destination)
-                  
+
                   oscillator.frequency.value = 400 + Math.random() * 200
                   oscillator.type = 'square'
-                  
+
                   gainNode.gain.setValueAtTime(0.08, audioContext.currentTime)
                   gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.04)
-                  
+
                   oscillator.start(audioContext.currentTime)
                   oscillator.stop(audioContext.currentTime + 0.04)
                 } catch (e) {
                   // Silenciar errores de audio
                 }
               }
-              
+
               // Reproducir sonidos
               for (let i = 0; i < text.length; i++) {
                 setTimeout(() => playTypingSound(), i * 50)
               }
             }, action.value)
-            
+
             // Escribir carácter por carácter
             for (const char of action.value) {
               await page.keyboard.type(char, { delay: 50 })
             }
-            
+
             found = true
             break
           } catch {
             continue
           }
         }
-        
+
         if (!found) {
           return { success: false, error: `No se encontró el campo: ${action.target}` }
         }
-        
+
         await page.waitForTimeout(200)
         const screenshot = await takeScreenshot(page)
         return {
@@ -486,7 +504,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'hover': {
         if (!action.target) {
           return { success: false, error: 'Selector no proporcionado' }
@@ -501,7 +519,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'scroll': {
         const direction = action.value === 'up' ? -500 : 500
         await page.mouse.wheel(0, direction)
@@ -514,7 +532,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'wait': {
         const ms = parseInt(action.value || '2000')
         await page.waitForTimeout(ms)
@@ -526,7 +544,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'screenshot': {
         const screenshot = await takeScreenshot(page)
         return {
@@ -536,7 +554,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           title: await page.title(),
         }
       }
-      
+
       case 'extract': {
         // Extraer texto de la página o de un selector específico
         let text = ''
@@ -551,7 +569,7 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           // Limitar a los primeros 5000 caracteres
           text = text.substring(0, 5000)
         }
-        
+
         const screenshot = await takeScreenshot(page)
         return {
           success: true,
@@ -561,7 +579,22 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
           extractedData: text,
         }
       }
-      
+
+      case 'key': {
+        if (!action.value) {
+          return { success: false, error: 'Tecla no proporcionada' }
+        }
+        await page.keyboard.press(action.value)
+        await page.waitForTimeout(1000)
+        const screenshot = await takeScreenshot(page)
+        return {
+          success: true,
+          screenshot,
+          url: page.url(),
+          title: await page.title(),
+        }
+      }
+
       default:
         return { success: false, error: `Acción no soportada: ${action.type}` }
     }
@@ -586,12 +619,12 @@ async function takeScreenshot(page: Page): Promise<string> {
 export async function getCurrentState(): Promise<{ url: string; title: string; screenshot: string | null }> {
   try {
     const page = await getPage()
-    
+
     // Si está en about:blank, intentar esperar un poco
     if (page.url() === 'about:blank') {
       await page.waitForTimeout(500)
     }
-    
+
     const screenshot = await takeScreenshot(page)
     return {
       url: page.url(),
@@ -638,25 +671,25 @@ export async function clickAtPosition(x: number, y: number): Promise<ActionResul
   try {
     const page = await getPage()
     const urlBefore = page.url()
-    
+
     console.log(`[Click] URL antes del click: ${urlBefore}`)
-    
+
     // Inyectar cursor virtual
     await injectVirtualCursor(page)
-    
+
     // Mover cursor a la posición
     await moveCursor(page, x, y)
     await page.waitForTimeout(200)
-    
+
     // Mostrar efecto de click
     await showClickEffect(page, x, y)
-    
+
     // Click en las coordenadas específicas usando mouse (más preciso para CAPTCHAs)
     await page.mouse.click(x, y)
-    
+
     // Esperar un momento inicial
     await page.waitForTimeout(500)
-    
+
     // Verificar si la página está navegando
     let attempts = 0
     const maxAttempts = 3
@@ -665,9 +698,9 @@ export async function clickAtPosition(x: number, y: number): Promise<ActionResul
       await page.waitForTimeout(500)
       attempts++
     }
-    
+
     console.log(`[Click] URL después del click: ${page.url()}`)
-    
+
     // Si la URL cambió, esperar estabilización
     if (page.url() !== urlBefore && page.url() !== 'about:blank') {
       try {
@@ -679,7 +712,7 @@ export async function clickAtPosition(x: number, y: number): Promise<ActionResul
       // Si no cambió la URL, esperar un poco más para cambios dinámicos
       await page.waitForTimeout(500)
     }
-    
+
     // Detectar problemas después del click
     const problem = await detectProblems(page)
     if (problem) {
@@ -692,7 +725,7 @@ export async function clickAtPosition(x: number, y: number): Promise<ActionResul
         title: await page.title(),
       }
     }
-    
+
     const screenshot = await takeScreenshot(page)
     return {
       success: true,
@@ -712,11 +745,11 @@ export async function clickAtPosition(x: number, y: number): Promise<ActionResul
 export async function typeText(text: string): Promise<ActionResult> {
   try {
     const page = await getPage()
-    
+
     // Escribir el texto (el foco debe estar en un input)
     await page.keyboard.type(text)
     await page.waitForTimeout(500)
-    
+
     const screenshot = await takeScreenshot(page)
     return {
       success: true,
@@ -736,10 +769,10 @@ export async function typeText(text: string): Promise<ActionResult> {
 export async function pressKey(key: string): Promise<ActionResult> {
   try {
     const page = await getPage()
-    
+
     await page.keyboard.press(key)
     await page.waitForTimeout(1500)
-    
+
     const screenshot = await takeScreenshot(page)
     return {
       success: true,

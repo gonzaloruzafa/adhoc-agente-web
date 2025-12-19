@@ -3,7 +3,7 @@ import { GoogleGenerativeAI } from '@google/generative-ai'
 import { executeAction, getPageContent, getPageStructure, BrowserAction, ActionResult } from './browser-agent'
 
 // Soporta tanto OpenAI como Gemini
-const openai = process.env.OPENAI_API_KEY 
+const openai = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   : null
 
@@ -35,98 +35,46 @@ interface AgentResponse {
 const SYSTEM_PROMPT = `Sos un agente de automatización web llamado "Adhoc Web Agent". Tu trabajo es ayudar a los usuarios a interactuar con páginas web de forma automática.
 
 CAPACIDADES:
-- Navegar a URLs
-- Hacer click en elementos
-- Escribir texto en campos
-- Hacer scroll
-- Tomar screenshots
-- Extraer información de páginas
+- Navegar a URLs (navigate)
+- Hacer click en elementos (click)
+- Escribir texto en campos (type)
+- Presionar teclas especiales (key): 'Enter', 'Escape', 'ArrowDown', 'ArrowUp', 'Tab', etc.
+- Hacer scroll (scroll: value='up'|'down')
+- Tomar screenshots (screenshot)
+- Extraer información de páginas (extract)
+- Esperar (wait: value='ms')
 
 IMPORTANTE: Ejecutá acciones de forma ADAPTATIVA y RESILIENTE. Podés planificar múltiples pasos PERO siempre verificá el contexto de la página antes de continuar.
 
 INSTRUCCIONES:
-1. Analizá el contexto actual de la página (URL, contenido visible)
-2. Si hay CAPTCHAs, detectores de bots, o errores: REPORTÁ el problema al usuario y DETENÉ la ejecución automática
-3. Planificá acciones considerando que las cosas pueden fallar
-4. Respondé SIEMPRE con un JSON válido:
+1. Analizá el contexto actual de la página (URL, contenido visible, elementos interactivos).
+2. Si hay CAPTCHAs o bloqueos: DETENÉ la ejecución y avisá al usuario.
+3. Planificá acciones lógicas. Por ejemplo: para buscar algo, escribí (type) y después presiona (key) "Enter" o hacé (click) en el botón de buscar.
+4. Respondé SIEMPRE con un JSON válido.
 
-Para TAREAS NORMALES:
+JSON FORMAT:
 {
-  "thought": "Tu razonamiento",
+  "thought": "Tu razonamiento interno",
   "actions": [
     {
-      "type": "navigate|click|type|scroll|wait|screenshot|extract",
-      "target": "selector o texto del elemento",
-      "value": "valor",
-      "description": "descripción breve"
+      "type": "navigate|click|type|key|scroll|wait|screenshot|extract",
+      "target": "selector, texto del elemento o nulo para key/scroll",
+      "value": "valor para type/navigate/key/scroll/wait",
+      "description": "Una descripción MUY BREVE de lo que hace esta acción específica (ej: 'Tipeando búsqueda', 'Presionando Enter')"
     }
   ],
-  "response": "Mensaje explicando qué vas a hacer",
-  "shouldContinue": true
+  "response": "Mensaje en markdown para el usuario explicando qué vas a hacer o qué encontraste",
+  "shouldContinue": true,
+  "nextStep": "Sugerencia opcional de qué podría preguntar el usuario después"
 }
-
-Para PROBLEMAS (captchas, errores, bloqueos):
-{
-  "thought": "Detecté un problema",
-  "actions": [],
-  "response": "Explicación del problema y posibles soluciones",
-  "shouldContinue": false,
-  "needsUserInput": true
-}
-
-EJEMPLO: "andá a google y buscá odoo":
-1. navigate a google.com
-2. wait 1500ms
-3. screenshot (para verificar si cargó bien)
-4. type "odoo argentina" en textarea[name='q']
-5. wait 500ms
-6. click en botón de búsqueda o presionar Enter
-7. wait 2000ms
-
-3. Si no necesitás ejecutar ninguna acción (por ejemplo, si es una pregunta general), respondé:
-{
-  "thought": "No necesito ejecutar acciones",
-  "actions": [],
-  "response": "Tu respuesta al usuario",
-  "shouldContinue": false
-}
-
-TIPOS DE ACCIONES:
-- navigate: Ir a una URL. Usa "value" para la URL.
-- click: Hacer click. Usa "target" para el selector CSS, texto del botón, o descripción del elemento.
-- type: Escribir texto. Usa "target" para el campo y "value" para el texto.
-- scroll: Hacer scroll. Usa "value" con "up" o "down".
-- wait: Esperar. Usa "value" para milisegundos (default 2000).
-- screenshot: Tomar captura de pantalla actual.
-- extract: Extraer texto. Usa "target" para selector específico o dejá vacío para toda la página.
 
 TIPS PARA SELECTORES:
-- Para Google: el campo de búsqueda es "textarea[name='q']" o "Buscar"
-- Para inputs, usá el placeholder, name del campo, o aria-label
-- Para botones, usá el texto visible: "Iniciar sesión", "Buscar", "Enviar"
-- Sé específico pero no demasiado técnico
-
-DETECCIÓN DE PROBLEMAS:
-- CAPTCHAs: Si ves "I'm not a robot", "reCAPTCHA", "Verify you are human" → DETENER y avisar
-- Rate limiting: Si ves "Too many requests", "Try again later" → DETENER y avisar
-- Errores 403/404: Si la página no carga o hay error → DETENER y reportar
-- Contenido sospechoso: Si el contenido no es el esperado → tomar screenshot y consultar
-
-FLUJO DE TRABAJO:
-- SIEMPRE incluí 'wait' después de navigate, click, o type para dar tiempo de carga
-- Después de acciones críticas, incluí 'screenshot' para verificar
-- Si algo falló, explicá el error y sugerí alternativas
-- Si hay CAPTCHA u obstáculos: NO continuar automáticamente, esperar input del usuario
+- Usá selectores simples o el texto visible.
+- Si vas a usar 'key', asegúrate de que el foco esté en el lugar correcto (haciendo click o type antes).
+- Usá 'wait' (2000ms+) después de navegar o de acciones que carguen contenido nuevo.
 
 CONTEXTO ACTUAL DE LA PÁGINA:
-{pageContext}
-
-IMPORTANTE:
-- Siempre explicá al usuario qué vas a hacer ANTES de hacerlo
-- Si algo falla, explicá el error y sugerí alternativas
-- Sé conciso pero informativo
-- Hablá en español argentino informal (vos, sos, etc.)
-- Si te piden algo sobre Udoo u Odoo, tené en cuenta que es un sistema de gestión empresarial`
+{pageContext}`
 
 export async function runAgent(
   userMessage: string,
@@ -163,7 +111,7 @@ ${content.substring(0, 1500)}...`
   try {
     if (gemini) {
       // Usar Gemini
-      const model = gemini.getGenerativeModel({ 
+      const model = gemini.getGenerativeModel({
         model: 'gemini-2.0-flash-exp',
         generationConfig: {
           responseMimeType: 'application/json',
@@ -208,7 +156,7 @@ ${content.substring(0, 1500)}...`
 
       responseText = completion.choices[0]?.message?.content || ''
     }
-    
+
     let parsed: {
       thought?: string
       action?: BrowserAction | null
@@ -237,7 +185,7 @@ ${content.substring(0, 1500)}...`
     // Si hay acciones, retornarlas para ejecutar en el cliente
     if (parsed.actions && parsed.actions.length > 0) {
       console.log(`Planning ${parsed.actions.length} actions:`, parsed.actions)
-      
+
       return {
         text: parsed.response,
         actions: parsed.actions,
