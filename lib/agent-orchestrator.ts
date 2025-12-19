@@ -122,7 +122,7 @@ ${content.substring(0, 1500)}...`
 
       const historyForGemini = history.map(m => ({
         role: m.role === 'assistant' ? 'model' as const : 'user' as const,
-        parts: [{ text: m.content }],
+        parts: [{ text: String(m.content) }],
       }))
 
       const chat = model.startChat({
@@ -141,7 +141,7 @@ ${content.substring(0, 1500)}...`
         { role: 'system', content: systemPrompt },
         ...history.map(m => ({
           role: m.role as 'user' | 'assistant',
-          content: m.content,
+          content: String(m.content),
         })),
         { role: 'user', content: userMessage },
       ]
