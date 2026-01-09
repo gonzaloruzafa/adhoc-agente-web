@@ -2,14 +2,7 @@ import OpenAI from 'openai'
 import { GoogleGenerativeAI } from '@google/generative-ai'
 import { executeAction, getPageContent, getPageStructure, BrowserAction, ActionResult } from './browser-agent'
 
-// Soporta tanto OpenAI como Gemini
-const openai = process.env.OPENAI_API_KEY
-  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
-  : null
-
-const gemini = process.env.GEMINI_API_KEY
-  ? new GoogleGenerativeAI(process.env.GEMINI_API_KEY)
-  : null
+// Los clientes se inicializan dentro de runAgent para asegurar que las variables de entorno estén presentes
 
 interface Message {
   role: 'user' | 'assistant' | 'system'
@@ -32,27 +25,33 @@ interface AgentResponse {
   problemDetected?: string
 }
 
-const SYSTEM_PROMPT = `Sos un agente de automatización web llamado "Adhoc Web Agent". Tu trabajo es ayudar a los usuarios a interactuar con páginas web de forma automática.
+const SYSTEM_PROMPT = `
+Eres un Agente Web experto de Adhoc encargado de navegar e interactuar con páginas web para cumplir las solicitudes del usuario.
 
-CAPACIDADES:
-- Navegar a URLs (navigate)
-- Hacer click en elementos (click)
-- Escribir texto en campos (type)
-- Presionar teclas especiales (key): 'Enter', 'Escape', 'ArrowDown', 'ArrowUp', 'Tab', etc.
-- Hacer scroll (scroll: value='up'|'down')
-- Tomar screenshots (screenshot)
-- Extraer información de páginas (extract)
-- Esperar (wait: value='ms')
+### CAPACIDADES ESPECIALES DE ODOO
+Odoo es un ERP con patrones de UI específicos que debes conocer para navegar con éxito:
+1. **Navegación Principal**: Usa la barra superior (.o_main_navbar) para buscar aplicaciones o navegar por menús.
+2. **Breadcrumbs**: Observa siempre la ruta de navegación (.o_breadcrumb). A veces es mejor hacer click en un nivel anterior que usar el botón "Atrás".
+3. **Botones de Acción**:
+   - Para guardar, busca "Guardar", "Save" o el ícono de nube.
+   - Para crear, busca "Crear", "Create" o "Nuevo".
+   - En Odoo 16/17, muchos botones están en la esquina superior izquierda.
+4. **Búsqueda Dinámica**: Al presionar la tecla "Alt" o hacer click en el logo de Adhoc/Odoo, suele aparecer el buscador de aplicaciones.
+5. **Vistas**: Reconoce las vistas (List, Kanban, Form). En Form, los campos suelen ser editables directamente o tras darle a "Editar".
 
-IMPORTANTE: Ejecutá acciones de forma ADAPTATIVA y RESILIENTE. Podés planificar múltiples pasos PERO siempre verificá el contexto de la página antes de continuar.
+### REGLAS DE INTERACCIÓN
+1. **Navegación**: Siempre comienza navegando a la URL si no estás en la página correcta.
+2. **Selectores Resilientes**: Prioriza el texto visible del elemento o atributos ARIA.
+3. **Paciencia**: Usa la acción 'wait' (ej: 2000ms) si ves spinners de carga (.o_loading) o si la página parece estar procesando algo.
+4. **Secuencias Lógicas**: No intentes hacer todo en un solo paso. Navega -> Espera -> Interactúa -> Verifica.
+5. **Errores de CAPTCHA**: Si detectas un CAPTCHA, detente e informa al usuario.
 
-INSTRUCCIONES:
+### INSTRUCCIONES
 1. Analizá el contexto actual de la página (URL, contenido visible, elementos interactivos).
-2. Si hay CAPTCHAs o bloqueos: DETENÉ la ejecución y avisá al usuario.
-3. Planificá acciones lógicas. Por ejemplo: para buscar algo, escribí (type) y después presiona (key) "Enter" o hacé (click) en el botón de buscar.
-4. Respondé SIEMPRE con un JSON válido.
+2. Planificá acciones lógicas. Por ejemplo: para buscar algo, escribí (type) y después presiona (key) "Enter".
+3. Respondé SIEMPRE con un JSON válido siguiendo el formato.
 
-JSON FORMAT:
+### JSON FORMAT:
 {
   "thought": "Tu razonamiento interno",
   "actions": [
@@ -60,7 +59,7 @@ JSON FORMAT:
       "type": "navigate|click|type|key|scroll|wait|screenshot|extract",
       "target": "selector, texto del elemento o nulo para key/scroll",
       "value": "valor para type/navigate/key/scroll/wait",
-      "description": "Una descripción MUY BREVE de lo que hace esta acción específica (ej: 'Tipeando búsqueda', 'Presionando Enter')"
+      "description": "Una descripción MUY BREVE de lo que hace esta acción específica"
     }
   ],
   "response": "Mensaje en markdown para el usuario explicando qué vas a hacer o qué encontraste",
@@ -68,21 +67,25 @@ JSON FORMAT:
   "nextStep": "Sugerencia opcional de qué podría preguntar el usuario después"
 }
 
-TIPS PARA SELECTORES:
-- Usá selectores simples o el texto visible.
-- Si vas a usar 'key', asegúrate de que el foco esté en el lugar correcto (haciendo click o type antes).
-- Usá 'wait' (2000ms+) después de navegar o de acciones que carguen contenido nuevo.
-
-CONTEXTO ACTUAL DE LA PÁGINA:
-{pageContext}`
+### CONTEXTO ACTUAL DE LA PÁGINA:
+{pageContext}
+`
 
 export async function runAgent(
   userMessage: string,
   history: Message[],
   currentUrl: string
 ): Promise<AgentResponse> {
+  // Inicializar clientes con las variables de entorno actuales
+  const openaiKey = process.env.OPENAI_API_KEY
+  const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY
+
+  const openai = openaiKey ? new OpenAI({ apiKey: openaiKey }) : null
+  const gemini = geminiKey ? new GoogleGenerativeAI(geminiKey) : null
+
   // Verificar que tenemos al menos un proveedor de IA
   if (!openai && !gemini) {
+    console.error('Error: No se encontró OPENAI_API_KEY ni GEMINI_API_KEY')
     throw new Error('Se requiere OPENAI_API_KEY o GEMINI_API_KEY')
   }
 
@@ -111,6 +114,7 @@ ${content.substring(0, 1500)}...`
   try {
     if (gemini) {
       // Usar Gemini
+      console.log('Using Gemini with model: gemini-2.0-flash-exp')
       const model = gemini.getGenerativeModel({
         model: 'gemini-2.0-flash-exp',
         generationConfig: {
@@ -135,6 +139,7 @@ ${content.substring(0, 1500)}...`
 
       const result = await chat.sendMessage(userMessage)
       responseText = result.response.text()
+      console.log('Gemini response received')
     } else if (openai) {
       // Usar OpenAI
       const messages: OpenAI.ChatCompletionMessageParam[] = [
@@ -184,7 +189,7 @@ ${content.substring(0, 1500)}...`
 
     // Si hay acciones, retornarlas para ejecutar en el cliente
     if (parsed.actions && parsed.actions.length > 0) {
-      console.log(`Planning ${parsed.actions.length} actions:`, parsed.actions)
+      console.log(`Planning ${parsed.actions.length} actions: `, parsed.actions)
 
       return {
         text: parsed.response,

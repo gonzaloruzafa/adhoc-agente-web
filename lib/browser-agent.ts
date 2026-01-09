@@ -1,4 +1,6 @@
 import { chromium, Browser, Page, BrowserContext } from 'playwright'
+import path from 'path'
+import fs from 'fs'
 
 export interface BrowserAction {
   type: 'navigate' | 'click' | 'type' | 'screenshot' | 'scroll' | 'wait' | 'extract' | 'hover' | 'key'
@@ -20,6 +22,9 @@ export interface ActionResult {
 let browserInstance: Browser | null = null
 let contextInstance: BrowserContext | null = null
 let pageInstance: Page | null = null
+let isRecording = false
+let lastContextRecordingState = false
+let videoPath: string | null = null
 
 async function getBrowser(): Promise<Browser> {
   if (!browserInstance) {
@@ -48,23 +53,57 @@ async function getBrowser(): Promise<Browser> {
 async function getPage(): Promise<Page> {
   const browser = await getBrowser()
 
-  // Verificar si el contexto existe y está abierto
+  // Verificar si el contexto existe y si el estado de grabación cambió
   try {
-    if (!contextInstance || contextInstance.pages().length === 0) {
-      contextInstance = await browser.newContext({
+    const recordingStateChanged = isRecording !== lastContextRecordingState
+
+    if (!contextInstance || contextInstance.pages().length === 0 || recordingStateChanged) {
+      if (contextInstance) {
+        await contextInstance.close().catch(() => { })
+      }
+
+      lastContextRecordingState = isRecording
+      const contextOptions: any = {
         viewport: { width: 1280, height: 800 },
         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      })
+      }
+
+      if (isRecording) {
+        const videosDir = path.join(process.cwd(), 'public', 'videos')
+        if (!fs.existsSync(videosDir)) {
+          fs.mkdirSync(videosDir, { recursive: true })
+        }
+        contextOptions.recordVideo = {
+          dir: videosDir,
+          size: { width: 1280, height: 800 }
+        }
+      }
+
+      contextInstance = await browser.newContext(contextOptions)
       pageInstance = null // Reset page si creamos nuevo contexto
     }
   } catch (error) {
     // Si el contexto falló (ej. el browser se cerró), reintentar
     browserInstance = null
     const newBrowser = await getBrowser()
-    contextInstance = await newBrowser.newContext({
+
+    const contextOptions: any = {
       viewport: { width: 1280, height: 800 },
       userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    })
+    }
+
+    if (isRecording) {
+      const videosDir = path.join(process.cwd(), 'public', 'videos')
+      if (!fs.existsSync(videosDir)) {
+        fs.mkdirSync(videosDir, { recursive: true })
+      }
+      contextOptions.recordVideo = {
+        dir: videosDir,
+        size: { width: 1280, height: 800 }
+      }
+    }
+
+    contextInstance = await newBrowser.newContext(contextOptions)
     pageInstance = null
   }
 
@@ -74,6 +113,47 @@ async function getPage(): Promise<Page> {
   }
 
   return pageInstance
+}
+
+// Funciones auxiliares para la API interact/screenshot
+export async function getCurrentState(): Promise<ActionResult> {
+  const page = await getPage()
+  return {
+    success: true,
+    screenshot: await takeScreenshot(page),
+    url: page.url(),
+    title: await page.title()
+  }
+}
+
+export async function clickAtPosition(x: number, y: number): Promise<ActionResult> {
+  const page = await getPage()
+  await injectVirtualCursor(page)
+  await moveCursor(page, x, y)
+  await showClickEffect(page, x, y)
+  await page.mouse.click(x, y)
+  await page.waitForTimeout(500)
+  await waitForOdoo(page)
+  return await getCurrentState()
+}
+
+export async function typeText(text: string): Promise<ActionResult> {
+  const page = await getPage()
+  await injectVirtualCursor(page)
+  // Si hay foco en algún elemento, escribir allí
+  for (const char of text) {
+    await page.keyboard.type(char, { delay: 40 + Math.random() * 60 })
+  }
+  await page.waitForTimeout(500)
+  return await getCurrentState()
+}
+
+export async function pressKey(key: string): Promise<ActionResult> {
+  const page = await getPage()
+  await page.keyboard.press(key)
+  await page.waitForTimeout(500)
+  await waitForOdoo(page)
+  return await getCurrentState()
 }
 
 // Inyectar cursor virtual en la página
@@ -88,11 +168,11 @@ async function injectVirtualCursor(page: Page): Promise<void> {
     style.textContent = `
       #adhoc-cursor {
         position: fixed;
-        width: 40px;
-        height: 40px;
+        width: 50px;
+        height: 50px;
         pointer-events: none;
         z-index: 999999;
-        transition: left 0.15s ease-out, top 0.15s ease-out;
+        transition: left 0.2s ease-out, top 0.2s ease-out;
       }
       #adhoc-cursor svg {
         width: 100%;
@@ -146,18 +226,36 @@ async function injectVirtualCursor(page: Page): Promise<void> {
   })
 }
 
-// Mover cursor virtual a una posición
-async function moveCursor(page: Page, x: number, y: number): Promise<void> {
-  await page.evaluate(({ x, y }) => {
+// Mover cursor virtual
+async function moveCursor(page: Page, targetX: number, targetY: number): Promise<void> {
+  const currentPos = await page.evaluate(() => {
     const cursor = document.getElementById('adhoc-cursor')
     if (cursor) {
-      cursor.style.left = `${x}px`
-      cursor.style.top = `${y}px`
+      return {
+        x: parseInt(cursor.style.left) || 0,
+        y: parseInt(cursor.style.top) || 0
+      }
     }
-  }, { x, y })
+    return { x: 0, y: 0 }
+  })
+
+  const steps = 15
+  for (let i = 1; i <= steps; i++) {
+    const x = currentPos.x + (targetX - currentPos.x) * (i / steps)
+    const y = currentPos.y + (targetY - currentPos.y) * (i / steps)
+
+    await page.evaluate(({ x, y }) => {
+      const cursor = document.getElementById('adhoc-cursor')
+      if (cursor) {
+        cursor.style.left = `${x}px`
+        cursor.style.top = `${y}px`
+      }
+    }, { x, y })
+    await new Promise(r => setTimeout(r, 10))
+  }
 }
 
-// Mostrar efecto de click con sonido
+// Mostrar efecto de click pulsante
 async function showClickEffect(page: Page, x: number, y: number): Promise<void> {
   await page.evaluate(({ x, y }) => {
     const effect = document.getElementById('adhoc-click-effect')
@@ -165,121 +263,82 @@ async function showClickEffect(page: Page, x: number, y: number): Promise<void> 
       effect.style.left = `${x}px`
       effect.style.top = `${y}px`
       effect.classList.remove('animate')
-      // Force reflow
-      void effect.offsetWidth
+      void effect.offsetWidth // Force reflow
       effect.classList.add('animate')
-
-      // Sonido de click
-      try {
-        const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
-        const oscillator = audioContext.createOscillator()
-        const gainNode = audioContext.createGain()
-
-        oscillator.connect(gainNode)
-        gainNode.connect(audioContext.destination)
-
-        oscillator.frequency.value = 800
-        oscillator.type = 'sine'
-
-        gainNode.gain.setValueAtTime(0.3, audioContext.currentTime)
-        gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1)
-
-        oscillator.start(audioContext.currentTime)
-        oscillator.stop(audioContext.currentTime + 0.1)
-      } catch (e) {
-        // Silenciar errores de audio
-      }
     }
+
+    // Reproducir sonido de click (inyectado)
+    try {
+      const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
+      const oscillator = audioContext.createOscillator()
+      const gainNode = audioContext.createGain()
+
+      oscillator.connect(gainNode)
+      gainNode.connect(audioContext.destination)
+
+      oscillator.type = 'sine'
+      oscillator.frequency.setValueAtTime(800, audioContext.currentTime)
+      oscillator.frequency.exponentialRampToValueAtTime(100, audioContext.currentTime + 0.1)
+
+      gainNode.gain.setValueAtTime(0.1, audioContext.currentTime)
+      gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1)
+
+      oscillator.start()
+      oscillator.stop(audioContext.currentTime + 0.1)
+    } catch (e) { }
   }, { x, y })
 }
 
-// Obtener estructura simplificada de la página para el AI (interna)
-async function getPageStructureInternal(page: Page): Promise<string> {
-  try {
-    return await page.evaluate(() => {
-      const elements: string[] = []
-
-      // Obtener botones
-      document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]').forEach((el, i) => {
-        if (i < 20) {
-          const text = (el as HTMLElement).innerText?.trim() || el.getAttribute('aria-label') || el.getAttribute('title') || ''
-          if (text) elements.push(`[BOTÓN] "${text}"`)
-        }
-      })
-
-      // Obtener links
-      document.querySelectorAll('a[href]').forEach((el, i) => {
-        if (i < 20) {
-          const text = (el as HTMLElement).innerText?.trim()
-          if (text && text.length < 50) elements.push(`[LINK] "${text}"`)
-        }
-      })
-
-      // Obtener inputs
-      document.querySelectorAll('input, textarea, select').forEach((el, i) => {
-        if (i < 20) {
-          const input = el as HTMLInputElement
-          const label = input.placeholder || input.getAttribute('aria-label') || input.name || input.id || ''
-          const type = input.type || 'text'
-          if (label) elements.push(`[CAMPO ${type.toUpperCase()}] "${label}"`)
-        }
-      })
-
-      // Obtener headings
-      document.querySelectorAll('h1, h2, h3').forEach((el, i) => {
-        if (i < 10) {
-          const text = (el as HTMLElement).innerText?.trim()
-          if (text) elements.push(`[TÍTULO] "${text}"`)
-        }
-      })
-
-      return elements.slice(0, 50).join('\n')
-    })
-  } catch {
-    return ''
-  }
+// Tomar screenshot de la página actual
+async function takeScreenshot(page: Page): Promise<string> {
+  const buffer = await page.screenshot({ type: 'jpeg', quality: 80 })
+  return `data:image/jpeg;base64,${buffer.toString('base64')}`
 }
 
-// Exportar versión pública de getPageStructure
+// Obtener contenido textual legible
+export async function getPageContent(): Promise<string> {
+  const page = await getPage()
+  return await page.evaluate(() => {
+    return document.body.innerText
+  })
+}
+
+// Obtener estructura simplificada de elementos interactivos
 export async function getPageStructure(): Promise<string> {
-  try {
-    const page = await getPage()
-    return await getPageStructureInternal(page)
-  } catch {
-    return ''
-  }
+  const page = await getPage()
+  return await page.evaluate(() => {
+    const interactors = document.querySelectorAll('button, a, input, select, textarea, [role="button"], [onclick]')
+    const items = Array.from(interactors).map(el => {
+      const name = el.getAttribute('name') || el.getAttribute('placeholder') || el.getAttribute('aria-label') || el.textContent?.trim().substring(0, 30) || 'unnamed'
+      const type = el.tagName.toLowerCase()
+      const role = el.getAttribute('role') || ''
+      return `[${type}${role ? ':' + role : ''}] "${name}"`
+    })
+    return items.slice(0, 50).join('\n')
+  })
 }
 
+// Detectar problemas comunes (errores 404, CAPTCHAs, etc)
 async function detectProblems(page: Page): Promise<string | null> {
+  return await page.evaluate(() => {
+    const text = document.body.innerText.toLowerCase()
+    if (text.includes('captcha') || text.includes('verify you are human')) return 'CAPTCHA detectado'
+    if (text.includes('404 not found') || document.title.includes('404')) return 'Error 404: Página no encontrada'
+    if (text.includes('acceso denegado') || text.includes('access denied')) return 'Acceso denegado'
+    return null
+  })
+}
+
+// Esperar a que Odoo deje de cargar
+async function waitForOdoo(page: Page): Promise<void> {
   try {
-    const pageText = await page.evaluate(() => document.body.innerText.toLowerCase())
-
-    // Detectar CAPTCHAs
-    if (pageText.includes('captcha') ||
-      pageText.includes('not a robot') ||
-      pageText.includes('verify you are human') ||
-      pageText.includes('unusual traffic')) {
-      return 'CAPTCHA o verificación de bot detectada'
-    }
-
-    // Detectar rate limiting
-    if (pageText.includes('too many requests') ||
-      pageText.includes('try again later') ||
-      pageText.includes('rate limit')) {
-      return 'Límite de requests alcanzado'
-    }
-
-    // Detectar errores HTTP
-    if (pageText.includes('403 forbidden') ||
-      pageText.includes('access denied') ||
-      pageText.includes('blocked')) {
-      return 'Acceso bloqueado'
-    }
-
-    return null
-  } catch {
-    return null
-  }
+    const isOdoo = await page.evaluate(() => {
+      return !!document.querySelector('.o_main_navbar, .o_loading, .o_web_client')
+    })
+    if (!isOdoo) return
+    await page.waitForSelector('.o_loading', { state: 'hidden', timeout: 5000 }).catch(() => { })
+    await page.waitForTimeout(500)
+  } catch (err) { }
 }
 
 export async function executeAction(action: BrowserAction): Promise<ActionResult> {
@@ -288,517 +347,144 @@ export async function executeAction(action: BrowserAction): Promise<ActionResult
 
     switch (action.type) {
       case 'navigate': {
-        if (!action.value) {
-          return { success: false, error: 'URL no proporcionada' }
-        }
-        // Asegurar que la URL tenga protocolo
+        if (!action.value) return { success: false, error: 'URL no proporcionada' }
         let url = action.value
-        if (!url.startsWith('http://') && !url.startsWith('https://')) {
-          url = 'https://' + url
-        }
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })
-        await page.waitForTimeout(800)
-
-        // Inyectar cursor virtual
+        if (!url.startsWith('http')) url = 'https://' + url
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 })
+        await waitForOdoo(page)
         await injectVirtualCursor(page)
-
-        // Detectar problemas
         const problem = await detectProblems(page)
         if (problem) {
-          const screenshot = await takeScreenshot(page)
-          return {
-            success: false,
-            error: problem,
-            screenshot,
-            url: page.url(),
-            title: await page.title(),
-          }
+          return { success: false, error: problem, screenshot: await takeScreenshot(page), url: page.url(), title: await page.title() }
         }
-
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
+        return { success: true, screenshot: await takeScreenshot(page), url: page.url(), title: await page.title() }
       }
 
       case 'click': {
-        if (!action.target) {
-          return { success: false, error: 'Selector no proporcionado' }
-        }
-
-        // Inyectar cursor virtual
+        if (!action.target) return { success: false, error: 'Selector no proporcionado' }
+        await waitForOdoo(page)
         await injectVirtualCursor(page)
 
-        // Intentar diferentes estrategias de selector
         let clicked = false
         let element: any = null
 
-        // Lista de selectores a probar
-        const selectors = [
-          action.target,
-          `text="${action.target}"`,
-          `text=${action.target}`,
-          `xpath=//*[contains(text(), "${action.target}")]`,
-          `[aria-label*="${action.target}" i]`,
-          `button:has-text("${action.target}")`,
-          `a:has-text("${action.target}")`,
-          `[title*="${action.target}" i]`,
-        ]
+        const commonOdooButtons: Record<string, string> = {
+          'crear': 'button.o_list_button_add, .o_btn_create, button:has-text("Crear")',
+          'guardar': '.o_form_button_save, button[name="save"], button:has-text("Guardar")',
+          'editar': '.o_form_button_edit, button:has-text("Editar")',
+          'descartar': '.o_form_button_cancel, button:has-text("Descartar")',
+          'apps': '.o_navbar_apps_menu, .o_menu_brand'
+        }
 
-        for (const selector of selectors) {
-          try {
-            element = page.locator(selector).first()
-            if (await element.isVisible({ timeout: 1000 })) {
-              // Obtener posición del elemento
-              const box = await element.boundingBox()
-              if (box) {
-                // Mover cursor hacia el elemento con animación
-                const targetX = box.x + box.width / 2
-                const targetY = box.y + box.height / 2
+        const lowerTarget = action.target.toLowerCase()
+        if (commonOdooButtons[lowerTarget]) {
+          element = page.locator(commonOdooButtons[lowerTarget]).first()
+          if (!(await element.isVisible({ timeout: 1000 }))) element = null
+        }
 
-                await moveCursor(page, targetX, targetY)
-                await page.waitForTimeout(150)
-
-                // Mostrar efecto de click
-                await showClickEffect(page, targetX, targetY)
-
-                // Hacer click
-                await element.click({ timeout: 3000 })
-                clicked = true
+        if (!element) {
+          const selectors = [
+            action.target,
+            `text="${action.target}"`,
+            `[aria-label*="${action.target}" i]`,
+            `button:has-text("${action.target}")`,
+            `a:has-text("${action.target}")`,
+            `[title*="${action.target}" i]`,
+          ]
+          for (const s of selectors) {
+            try {
+              const el = page.locator(s).first()
+              if (await el.isVisible({ timeout: 800 })) {
+                element = el
                 break
               }
-            }
-          } catch {
-            continue
+            } catch { }
           }
         }
 
-        if (!clicked) {
-          return { success: false, error: `No se encontró el elemento: ${action.target}` }
+        if (element) {
+          const box = await element.boundingBox()
+          if (box) {
+            const tx = box.x + box.width / 2
+            const ty = box.y + box.height / 2
+            await moveCursor(page, tx, ty)
+            await showClickEffect(page, tx, ty)
+            await element.click({ timeout: 5000 })
+            clicked = true
+          }
         }
+
+        if (!clicked) return { success: false, error: `No se encontró: ${action.target}` }
 
         await page.waitForTimeout(500)
-
-        // Verificar problemas después del click
+        await waitForOdoo(page)
         const problem = await detectProblems(page)
-        if (problem) {
-          const screenshot = await takeScreenshot(page)
-          return {
-            success: false,
-            error: problem,
-            screenshot,
-            url: page.url(),
-            title: await page.title(),
-          }
-        }
-
         const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
+        return { success: !problem, error: problem || undefined, screenshot, url: page.url(), title: await page.title() }
       }
 
       case 'type': {
-        if (!action.target || action.value === undefined) {
-          return { success: false, error: 'Selector o valor no proporcionado' }
-        }
-
-        // Inyectar cursor virtual
+        if (!action.target || action.value === undefined) return { success: false, error: 'Target o valor faltante' }
         await injectVirtualCursor(page)
-
-        // Intentar diferentes estrategias
         let found = false
-        let fieldElement: any = null
-        const selectors = [
-          action.target,
-          `input[name="${action.target}"]`,
-          `input[placeholder*="${action.target}" i]`,
-          `textarea[name="${action.target}"]`,
-          `[aria-label*="${action.target}" i]`,
-          `input[id="${action.target}"]`,
-        ]
+        const selectors = [action.target, `input[name="${action.target}"]`, `input[placeholder*="${action.target}" i]`, `[aria-label*="${action.target}" i]`]
 
-        for (const selector of selectors) {
+        for (const s of selectors) {
           try {
-            fieldElement = page.locator(selector).first()
-            if (await fieldElement.isVisible({ timeout: 1000 })) {
-              // Obtener posición del campo
-              const box = await fieldElement.boundingBox()
-              if (box) {
-                // Mover cursor al campo
-                const targetX = box.x + box.width / 2
-                const targetY = box.y + box.height / 2
-                await moveCursor(page, targetX, targetY)
-                await page.waitForTimeout(100)
+            const el = page.locator(s).first()
+            if (await el.isVisible({ timeout: 1000 })) {
+              const box = await el.boundingBox()
+              if (box) await moveCursor(page, box.x + box.width / 2, box.y + box.height / 2)
+              await el.focus()
+              await el.fill('')
 
-                // Click en el campo
-                await showClickEffect(page, targetX, targetY)
+              // Simulación de tipeo
+              for (const char of action.value) {
+                await page.keyboard.type(char, { delay: 40 + Math.random() * 60 })
               }
+              found = true
+              break
             }
-
-            // Hacer foco en el campo
-            await fieldElement.focus()
-            await page.waitForTimeout(100)
-
-            // Limpiar campo
-            await fieldElement.fill('')
-
-            // Escribir con simulación de tipeo y sonido
-            await page.evaluate((text: string) => {
-              const playTypingSound = () => {
-                try {
-                  const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)()
-                  const oscillator = audioContext.createOscillator()
-                  const gainNode = audioContext.createGain()
-
-                  oscillator.connect(gainNode)
-                  gainNode.connect(audioContext.destination)
-
-                  oscillator.frequency.value = 400 + Math.random() * 200
-                  oscillator.type = 'square'
-
-                  gainNode.gain.setValueAtTime(0.08, audioContext.currentTime)
-                  gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.04)
-
-                  oscillator.start(audioContext.currentTime)
-                  oscillator.stop(audioContext.currentTime + 0.04)
-                } catch (e) {
-                  // Silenciar errores de audio
-                }
-              }
-
-              // Reproducir sonidos
-              for (let i = 0; i < text.length; i++) {
-                setTimeout(() => playTypingSound(), i * 50)
-              }
-            }, action.value)
-
-            // Escribir carácter por carácter
-            for (const char of action.value) {
-              await page.keyboard.type(char, { delay: 50 })
-            }
-
-            found = true
-            break
-          } catch {
-            continue
-          }
+          } catch { }
         }
-
-        if (!found) {
-          return { success: false, error: `No se encontró el campo: ${action.target}` }
-        }
-
-        await page.waitForTimeout(200)
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
-      }
-
-      case 'hover': {
-        if (!action.target) {
-          return { success: false, error: 'Selector no proporcionado' }
-        }
-        await page.hover(action.target, { timeout: 3000 })
-        await page.waitForTimeout(200)
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
-      }
-
-      case 'scroll': {
-        const direction = action.value === 'up' ? -500 : 500
-        await page.mouse.wheel(0, direction)
-        await page.waitForTimeout(500)
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
-      }
-
-      case 'wait': {
-        const ms = parseInt(action.value || '2000')
-        await page.waitForTimeout(ms)
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
-      }
-
-      case 'screenshot': {
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
-      }
-
-      case 'extract': {
-        // Extraer texto de la página o de un selector específico
-        let text = ''
-        if (action.target) {
-          try {
-            text = await page.locator(action.target).textContent() || ''
-          } catch {
-            text = await page.locator(`text=${action.target}`).textContent() || ''
-          }
-        } else {
-          text = await page.locator('body').innerText()
-          // Limitar a los primeros 5000 caracteres
-          text = text.substring(0, 5000)
-        }
-
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-          extractedData: text,
-        }
+        if (!found) return { success: false, error: `Campo no encontrado: ${action.target}` }
+        return { success: true, screenshot: await takeScreenshot(page), url: page.url(), title: await page.title() }
       }
 
       case 'key': {
-        if (!action.value) {
-          return { success: false, error: 'Tecla no proporcionada' }
-        }
+        if (!action.value) return { success: false, error: 'Tecla no proporcionada' }
         await page.keyboard.press(action.value)
-        await page.waitForTimeout(1000)
-        const screenshot = await takeScreenshot(page)
-        return {
-          success: true,
-          screenshot,
-          url: page.url(),
-          title: await page.title(),
-        }
+        await page.waitForTimeout(500)
+        await waitForOdoo(page)
+        return { success: true, screenshot: await takeScreenshot(page), url: page.url(), title: await page.title() }
       }
+
+      case 'wait': {
+        const ms = parseInt(action.value || '1000')
+        await page.waitForTimeout(ms)
+        return { success: true, screenshot: await takeScreenshot(page) }
+      }
+
+      case 'screenshot':
+        return { success: true, screenshot: await takeScreenshot(page) }
 
       default:
-        return { success: false, error: `Acción no soportada: ${action.type}` }
+        return { success: false, error: 'Acción no soportada' }
     }
-  } catch (error: any) {
-    console.error('Error executing action:', error)
-    return {
-      success: false,
-      error: error.message || 'Error desconocido',
-    }
+  } catch (err: any) {
+    return { success: false, error: err.message }
   }
 }
 
-async function takeScreenshot(page: Page): Promise<string> {
-  const buffer = await page.screenshot({
-    type: 'jpeg',
-    quality: 80,
-    fullPage: false,
-  })
-  return `data:image/jpeg;base64,${buffer.toString('base64')}`
-}
-
-export async function getCurrentState(): Promise<{ url: string; title: string; screenshot: string | null }> {
-  try {
-    const page = await getPage()
-
-    // Si está en about:blank, intentar esperar un poco
-    if (page.url() === 'about:blank') {
-      await page.waitForTimeout(500)
-    }
-
-    const screenshot = await takeScreenshot(page)
-    return {
-      url: page.url(),
-      title: await page.title(),
-      screenshot,
-    }
-  } catch (error) {
-    console.error('[getCurrentState] Error:', error)
-    return {
-      url: '',
-      title: '',
-      screenshot: null,
-    }
-  }
-}
-
-export async function getPageContent(): Promise<string> {
-  try {
-    const page = await getPage()
-    // Obtener texto visible de la página
-    const text = await page.evaluate(() => {
-      const walker = document.createTreeWalker(
-        document.body,
-        NodeFilter.SHOW_TEXT,
-        null
-      )
-      const texts: string[] = []
-      let node
-      while (node = walker.nextNode()) {
-        const text = node.textContent?.trim()
-        if (text && text.length > 2) {
-          texts.push(text)
-        }
-      }
-      return texts.join(' ').substring(0, 8000)
-    })
-    return text
-  } catch {
-    return ''
-  }
-}
-
-export async function clickAtPosition(x: number, y: number): Promise<ActionResult> {
-  try {
-    const page = await getPage()
-    const urlBefore = page.url()
-
-    console.log(`[Click] URL antes del click: ${urlBefore}`)
-
-    // Inyectar cursor virtual
-    await injectVirtualCursor(page)
-
-    // Mover cursor a la posición
-    await moveCursor(page, x, y)
-    await page.waitForTimeout(200)
-
-    // Mostrar efecto de click
-    await showClickEffect(page, x, y)
-
-    // Click en las coordenadas específicas usando mouse (más preciso para CAPTCHAs)
-    await page.mouse.click(x, y)
-
-    // Esperar un momento inicial
-    await page.waitForTimeout(500)
-
-    // Verificar si la página está navegando
-    let attempts = 0
-    const maxAttempts = 3
-    while (page.url() === 'about:blank' && urlBefore !== 'about:blank' && attempts < maxAttempts) {
-      console.log(`[Click] Página en about:blank, esperando... (intento ${attempts + 1}/${maxAttempts})`)
-      await page.waitForTimeout(500)
-      attempts++
-    }
-
-    console.log(`[Click] URL después del click: ${page.url()}`)
-
-    // Si la URL cambió, esperar estabilización
-    if (page.url() !== urlBefore && page.url() !== 'about:blank') {
-      try {
-        await page.waitForLoadState('domcontentloaded', { timeout: 2000 })
-      } catch {
-        // Continuar si hay timeout
-      }
-    } else if (page.url() === urlBefore) {
-      // Si no cambió la URL, esperar un poco más para cambios dinámicos
-      await page.waitForTimeout(500)
-    }
-
-    // Detectar problemas después del click
-    const problem = await detectProblems(page)
-    if (problem) {
-      const screenshot = await takeScreenshot(page)
-      return {
-        success: false,
-        error: problem,
-        screenshot,
-        url: page.url(),
-        title: await page.title(),
-      }
-    }
-
-    const screenshot = await takeScreenshot(page)
-    return {
-      success: true,
-      screenshot,
-      url: page.url(),
-      title: await page.title(),
-    }
-  } catch (error: any) {
-    console.error('Error clicking at position:', error)
-    return {
-      success: false,
-      error: error.message || 'Error al hacer click',
-    }
-  }
-}
-
-export async function typeText(text: string): Promise<ActionResult> {
-  try {
-    const page = await getPage()
-
-    // Escribir el texto (el foco debe estar en un input)
-    await page.keyboard.type(text)
-    await page.waitForTimeout(500)
-
-    const screenshot = await takeScreenshot(page)
-    return {
-      success: true,
-      screenshot,
-      url: page.url(),
-      title: await page.title(),
-    }
-  } catch (error: any) {
-    console.error('Error typing text:', error)
-    return {
-      success: false,
-      error: error.message || 'Error al escribir',
-    }
-  }
-}
-
-export async function pressKey(key: string): Promise<ActionResult> {
-  try {
-    const page = await getPage()
-
-    await page.keyboard.press(key)
-    await page.waitForTimeout(1500)
-
-    const screenshot = await takeScreenshot(page)
-    return {
-      success: true,
-      screenshot,
-      url: page.url(),
-      title: await page.title(),
-    }
-  } catch (error: any) {
-    return {
-      success: false,
-      error: error.message || 'Error al presionar tecla',
-    }
-  }
-}
-
-export async function closeBrowser(): Promise<void> {
+export async function startRecording() { isRecording = true }
+export async function stopRecording() {
+  isRecording = false
   if (pageInstance) {
-    await pageInstance.close()
-    pageInstance = null
+    const video = pageInstance.video()
+    if (video) {
+      const fullPath = await video.path()
+      return path.basename(fullPath)
+    }
   }
-  if (contextInstance) {
-    await contextInstance.close()
-    contextInstance = null
-  }
-  if (browserInstance) {
-    await browserInstance.close()
-    browserInstance = null
-  }
+  return null
 }

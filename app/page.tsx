@@ -5,7 +5,7 @@ import {
   Send, Loader2, Globe, MousePointer2, Monitor,
   Eye, Play, Pause, RotateCcw, ExternalLink,
   CheckCircle2, XCircle, Clock, Sparkles, Copy, Check,
-  Maximize2, Minimize2
+  Maximize2, Minimize2, Video, Download, Trash2
 } from 'lucide-react'
 import { marked } from 'marked'
 
@@ -318,6 +318,8 @@ export default function HomePage() {
   const [interactiveMode, setInteractiveMode] = useState(false)
   const [clickPosition, setClickPosition] = useState<{ x: number, y: number } | null>(null)
   const [browserFullscreen, setBrowserFullscreen] = useState(false)
+  const [isTutorialMode, setIsTutorialMode] = useState(false)
+  const [lastVideoUrl, setLastVideoUrl] = useState<string | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const executionRef = useRef({ isPaused: false, shouldStop: false })
@@ -436,6 +438,18 @@ export default function HomePage() {
     setIsPaused(false)
     setActionQueue([])
     setCurrentActionIndex(0)
+
+    if (isTutorialMode) {
+      try {
+        const stopResponse = await fetch('/api/agent/record/stop', { method: 'POST' })
+        const stopData = await stopResponse.json()
+        if (stopData.videoFileName) {
+          setLastVideoUrl(`/api/agent/video/${stopData.videoFileName}`)
+        }
+      } catch (err) {
+        console.error('Error stopping recording:', err)
+      }
+    }
   }
 
   const handlePauseResume = () => {
@@ -448,13 +462,25 @@ export default function HomePage() {
     }
   }
 
-  const handleStop = () => {
+  const handleStop = async () => {
     executionRef.current.shouldStop = true
     executionRef.current.isPaused = false
     setIsExecuting(false)
     setIsPaused(false)
     setActionQueue([])
     setCurrentActionIndex(0)
+
+    if (isTutorialMode) {
+      try {
+        const stopResponse = await fetch('/api/agent/record/stop', { method: 'POST' })
+        const stopData = await stopResponse.json()
+        if (stopData.videoFileName) {
+          setLastVideoUrl(`/api/agent/video/${stopData.videoFileName}`)
+        }
+      } catch (err) {
+        console.error('Error stopping recording in handleStop:', err)
+      }
+    }
   }
 
   const handleScreenshotClick = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -593,6 +619,15 @@ export default function HomePage() {
     setInput('')
     setIsLoading(true)
     setBrowserState(prev => ({ ...prev, status: 'running' }))
+    setLastVideoUrl(null)
+
+    if (isTutorialMode) {
+      try {
+        await fetch('/api/agent/record/start', { method: 'POST' })
+      } catch (err) {
+        console.error('Error starting recording:', err)
+      }
+    }
 
     try {
       const response = await fetch('/api/agent', {
@@ -866,11 +901,7 @@ export default function HomePage() {
                       className="p-2 hover:bg-blue-100 rounded-lg transition-colors"
                       title={isPaused ? 'Reanudar' : 'Pausar'}
                     >
-                      {isPaused ? (
-                        <Play className="w-5 h-5 text-blue-700" />
-                      ) : (
-                        <Pause className="w-5 h-5 text-blue-700" />
-                      )}
+                      {isPaused ? <Play className="w-5 h-5 text-blue-700" /> : <Pause className="w-5 h-5 text-blue-700" />}
                     </button>
                     <button
                       onClick={handleStop}
@@ -882,6 +913,32 @@ export default function HomePage() {
                   </div>
                 </div>
               )}
+
+              {/* Actions / Status */}
+              <div className="flex items-center gap-3 mb-3">
+                <button
+                  onClick={() => setIsTutorialMode(!isTutorialMode)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-all ${isTutorialMode
+                    ? 'bg-red-50 border-red-200 text-red-600 shadow-sm'
+                    : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'
+                    }`}
+                  title={isTutorialMode ? 'Desactivar Modo Tutorial' : 'Activar Modo Tutorial (Graba video)'}
+                >
+                  <Video className={`w-3.5 h-3.5 ${isTutorialMode ? 'animate-pulse' : ''}`} />
+                  Modo Tutorial
+                </button>
+
+                {lastVideoUrl && (
+                  <a
+                    href={lastVideoUrl}
+                    download
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 border border-green-200 text-green-600 rounded-xl text-xs font-medium hover:bg-green-100 transition-all shadow-sm active:scale-95"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Bajar Video
+                  </a>
+                )}
+              </div>
 
               <div className="relative bg-white rounded-3xl border border-gray-200 shadow-sm">
                 <textarea
